@@ -1,0 +1,334 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kong
+---
+# Script de criação do banco konga (equivalente ao volume do compose)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: init-konga-sql
+  namespace: kong
+data:
+  init-konga.sql: |
+    -- Cria banco da Konga e dá permissões
+    CREATE DATABASE konga;
+    GRANT ALL PRIVILEGES ON DATABASE konga TO kong;
+---
+# Armazenamento do Postgres do Kong/Konga
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kong-postgres-pvc
+  namespace: kong
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # Se seu cluster NÃO tiver StorageClass default, descomente e ajuste:
+  # storageClassName: standard
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Postgres (versão 11 por compatibilidade com Konga)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kong-postgres
+  namespace: kong
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kong-postgres
+  template:
+    metadata:
+      labels:
+        app: kong-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:11
+          env:
+            - name: POSTGRES_DB
+              value: kong
+            - name: POSTGRES_USER
+              value: kong
+            - name: POSTGRES_PASSWORD
+              value: kong
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - mountPath: /var/lib/postgresql/data
+              name: pgdata
+            - name: konga-init-sql
+              mountPath: /docker-entrypoint-initdb.d/init-konga.sql
+              subPath: init-konga.sql
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: ["sh","-c","pg_isready -U kong"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: kong-postgres-pvc
+        - name: konga-init-sql
+          configMap:
+            name: init-konga-sql
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong-postgres
+  namespace: kong
+spec:
+  type: ClusterIP
+  selector:
+    app: kong-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+# Migrações do Kong (idempotente)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kong-migrations
+  namespace: kong
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ["/bin/sh","-c","until nc -z kong-postgres 5432; do echo waiting for postgres; sleep 2; done"]
+      containers:
+        - name: kong-migrations
+          image: kong:3.4
+          env:
+            - name: KONG_DATABASE
+              value: postgres
+            - name: KONG_PG_HOST
+              value: kong-postgres
+            - name: KONG_PG_DATABASE
+              value: kong
+            - name: KONG_PG_USER
+              value: kong
+            - name: KONG_PG_PASSWORD
+              value: kong
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              kong migrations bootstrap || true
+              kong migrations up
+              kong migrations finish || true
+---
+# Kong
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kong
+  namespace: kong
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kong
+  template:
+    metadata:
+      labels:
+        app: kong
+    spec:
+      containers:
+        - name: kong
+          image: kong:3.4
+          env:
+            - name: KONG_DATABASE
+              value: postgres
+            - name: KONG_PG_HOST
+              value: kong-postgres
+            - name: KONG_PG_DATABASE
+              value: kong
+            - name: KONG_PG_USER
+              value: kong
+            - name: KONG_PG_PASSWORD
+              value: kong
+
+            # Logs
+            - name: KONG_LOG_LEVEL
+              value: "error"
+            - name: KONG_PROXY_ACCESS_LOG
+              value: /dev/stdout
+            - name: KONG_ADMIN_ACCESS_LOG
+              value: /dev/stdout
+            - name: KONG_PROXY_ERROR_LOG
+              value: /dev/stderr
+            - name: KONG_ADMIN_ERROR_LOG
+              value: /dev/stderr
+
+            # Admin + Manager
+            - name: KONG_ADMIN_LISTEN
+              value: "0.0.0.0:8001, 0.0.0.0:8444 ssl"
+            - name: KONG_ADMIN_GUI_LISTEN
+              value: "0.0.0.0:8002"
+            - name: KONG_ADMIN_GUI_PATH
+              value: "/"
+
+            # UI (Manager) no KIND: origem/URL + Admin API usada pela UI
+            - name: KONG_ADMIN_GUI_URL
+              value: "http://localhost:32082"
+            - name: KONG_ADMIN_GUI_ORIGIN
+              value: "http://localhost:32082"
+            - name: KONG_ADMIN_API_URI
+              value: "http://localhost:32081"
+            - name: KONG_ADMIN_GUI_CORS_ALLOWED_ORIGINS
+              value: "http://localhost:32082"
+
+            # 🔓 DEV: RBAC/Autenticação do Manager DESATIVADOS
+            - name: KONG_RBAC
+              value: "off"
+            - name: KONG_FORCE_RBAC
+              value: "off"
+            - name: KONG_ADMIN_GUI_AUTH
+              value: "none"
+
+          ports:
+            - containerPort: 8000   # proxy
+            - containerPort: 8443   # proxy ssl
+            - containerPort: 8001   # admin
+            - containerPort: 8444   # admin ssl
+            - containerPort: 8002   # manager gui
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: 8001
+            initialDelaySeconds: 15
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong
+  namespace: kong
+spec:
+  type: NodePort
+  selector:
+    app: kong
+  ports:
+    - name: proxy
+      port: 8000
+      targetPort: 8000
+      nodePort: 32080
+    - name: proxy-ssl
+      port: 8443
+      targetPort: 8443
+      nodePort: 32443
+    - name: admin
+      port: 8001
+      targetPort: 8001
+      nodePort: 32081
+    - name: admin-ssl
+      port: 8444
+      targetPort: 8444
+      nodePort: 32444
+    - name: manager
+      port: 8002
+      targetPort: 8002
+      nodePort: 32082
+---
+# Job de preparação da Konga (produção NÃO roda migrações; precisa do prepare)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: konga-prepare
+  namespace: kong
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ["/bin/sh","-c","until nc -z kong-postgres 5432; do echo waiting for postgres; sleep 2; done"]
+        - name: wait-for-kong-admin
+          image: busybox:1.36
+          command: ["/bin/sh","-c","until nc -z kong 8001; do echo waiting for kong admin; sleep 2; done"]
+      containers:
+        - name: konga-prepare
+          image: pantsel/konga:latest
+          command:
+            - /bin/sh
+            - -c
+            - >
+              node ./bin/konga.js prepare
+              --adapter postgres
+              --uri postgresql://kong:kong@kong-postgres:5432/konga
+---
+# Konga (UI)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: konga
+  namespace: kong
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: konga
+  template:
+    metadata:
+      labels:
+        app: konga
+    spec:
+      containers:
+        - name: konga
+          image: pantsel/konga:latest
+          # Garante que o servidor web suba e fique ouvindo em :1337
+          command: ["/bin/sh","-lc","/app/start.sh"]
+          env:
+            - name: TOKEN_SECRET
+              value: "kong"
+            - name: DB_ADAPTER
+              value: "postgres"
+            - name: DB_HOST
+              value: "kong-postgres"
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_DATABASE
+              value: "konga"
+            - name: DB_USER
+              value: "kong"
+            - name: DB_PASSWORD
+              value: "kong"
+            - name: NODE_ENV
+              value: "production"
+            # (opcional) ajuda quando hooks demoram
+            - name: KONGA_HOOK_TIMEOUT
+              value: "120000"
+            - name: KONGA_LOG_LEVEL
+              value: "info"
+            # - name: DB_PG_SCHEMA
+            #   value: "public"
+          ports:
+            - containerPort: 1337
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: konga
+  namespace: kong
+spec:
+  type: NodePort
+  selector:
+    app: konga
+  ports:
+    - port: 1337
+      targetPort: 1337
+      nodePort: 31337

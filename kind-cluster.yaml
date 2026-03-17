@@ -1,0 +1,96 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kind-cluster
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # APIs (.NET)
+      - containerPort: 30001
+        hostPort: 30001
+        protocol: TCP
+      - containerPort: 30002
+        hostPort: 30002
+        protocol: TCP
+      - containerPort: 30003
+        hostPort: 30003
+        protocol: TCP
+      - containerPort: 30004
+        hostPort: 30004
+        protocol: TCP
+
+      # RabbitMQ (NodePorts)
+      - containerPort: 31672   # Management UI -> 15672
+        hostPort: 31672
+        protocol: TCP
+      - containerPort: 30672   # AMQP -> 5672
+        hostPort: 30672
+        protocol: TCP
+      - containerPort: 30090   # Prometheus metrics -> 15692
+        hostPort: 30090
+        protocol: TCP
+      - containerPort: 30552   # Streams -> 5552
+        hostPort: 30552
+        protocol: TCP
+
+      # Loki (NodePort -> 3100)
+      - containerPort: 30100
+        hostPort: 30100
+        protocol: TCP
+
+      # Grafana (NodePort -> 3000)
+      - containerPort: 30300
+        hostPort: 30300
+        protocol: TCP
+
+      # Prometheus (NodePort -> 9090)
+      - containerPort: 30900
+        hostPort: 30900
+        protocol: TCP
+
+      # Tempo (NodePorts -> 3200, 4317)
+      - containerPort: 30200   # Tempo query API -> 3200
+        hostPort: 30200
+        protocol: TCP
+      - containerPort: 30417   # OTLP gRPC -> 4317
+        hostPort: 30417
+        protocol: TCP
+
+      # Zabbix web (NodePort -> 8080)
+      - containerPort: 30080
+        hostPort: 30080
+        protocol: TCP
+
+      # Zabbix server (NodePort -> 10051)
+      - containerPort: 31051
+        hostPort: 31051
+        protocol: TCP
+
+      # Kong / Konga NodePorts
+      - containerPort: 32080   # Kong Proxy -> 8000
+        hostPort: 32080
+        protocol: TCP
+      - containerPort: 32443   # Kong Proxy SSL -> 8443
+        hostPort: 32443
+        protocol: TCP
+      - containerPort: 32081   # Kong Admin -> 8001
+        hostPort: 32081
+        protocol: TCP
+      - containerPort: 32444   # Kong Admin SSL -> 8444
+        hostPort: 32444
+        protocol: TCP
+      - containerPort: 32082   # Kong Manager GUI -> 8002
+        hostPort: 32082
+        protocol: TCP
+      - containerPort: 31337   # Konga -> 1337
+        hostPort: 31337
+        protocol: TCP
+
+      # SQL externos (Opção B) NAO EXPOR BANCO EM PRODUCAO
+      # Mapeia o host 1433 -> NodePort 31433 (users-db)
+      - containerPort: 31433
+        hostPort: 1433
+        protocol: TCP
+      # Mapeia o host 1435 -> NodePort 31435 (catalog-db)
+      - containerPort: 31435
+        hostPort: 1435
+        protocol: TCP
